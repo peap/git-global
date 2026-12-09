@@ -15,12 +15,7 @@ pub fn execute(mut config: Config) -> Result<Report> {
     report.pad_repo_output();
 
     let results = run_parallel(repos, default_parallelism(), move |repo| {
-        let mut status_opts = git2::StatusOptions::new();
-        status_opts
-            .show(git2::StatusShow::Index)
-            .include_untracked(include_untracked)
-            .include_ignored(false);
-        repo.get_status_lines(status_opts)
+        repo.get_status_lines_with(git2::StatusShow::Index, include_untracked)
     });
 
     for (path, lines) in results {

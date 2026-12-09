@@ -129,6 +129,11 @@ The following are some ideas about future subcommands and features:
 
 ## Release Notes
 
+* 0.8.1 (2026-12-08)
+  * Fix `status`, `staged`, and `unstaged` output for sparse-checkout
+    repositories by ignoring spurious working-tree deletions on
+    `SKIP_WORKTREE` index entries, and falling back to `git status --porcelain`
+    for sparse-index repositories.
 * 0.8.0 (2026-10-19)
   * Implement the `install-manpage` subcommand, and make manpage installation
     mostly automatic ([#5](https://github.com/peap/git-global/pull/5)).

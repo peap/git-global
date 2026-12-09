@@ -237,3 +237,44 @@ fn test_auto_install_manpage_upgrades() {
     assert!(updated.contains(clap::crate_version!()));
     assert!(updated.contains(".TH git-global 1"));
 }
+
+#[test]
+fn test_status_sparse_checkout() {
+    let mut env = TestEnv::new();
+    let repo_path = env.tempdir.path().join("repo-sparse");
+    env.create_repo("repo-sparse").build();
+
+    std::fs::create_dir_all(repo_path.join("included")).unwrap();
+    std::fs::create_dir_all(repo_path.join("excluded")).unwrap();
+    std::fs::write(repo_path.join("included/a.txt"), "a\n").unwrap();
+    std::fs::write(repo_path.join("excluded/b.txt"), "b\n").unwrap();
+
+    for args in [
+        &["add", "."][..],
+        &["commit", "-m", "init"][..],
+        &["sparse-checkout", "init", "--cone"][..],
+        &["sparse-checkout", "set", "included"][..],
+    ] {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo_path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+    }
+
+    // Clean sparse checkout should produce no output in status or unstaged.
+    let report = subcommands::status::execute(env.config()).unwrap();
+    assert_eq!(report_to_string(&report), "");
+
+    let report = subcommands::unstaged::execute(env.config()).unwrap();
+    assert_eq!(report_to_string(&report), "");
+
+    // Modifying a file inside the sparse cone should still be reported.
+    std::fs::write(repo_path.join("included/a.txt"), "changed\n").unwrap();
+    let report = subcommands::status::execute(env.config()).unwrap();
+    let output = report_to_string(&report);
+    assert!(output.contains(" M included/a.txt"));
+    assert!(!output.contains("excluded/b.txt"));
+}

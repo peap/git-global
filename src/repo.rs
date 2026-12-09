@@ -1,7 +1,9 @@
 //! Git repository representation for git-global.
 
+use std::cell::OnceCell;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use serde::Serialize;
 
@@ -41,18 +43,71 @@ impl Repo {
         mut status_opts: ::git2::StatusOptions,
     ) -> Vec<String> {
         let git2_repo = self.as_git2_repo();
-        let statuses = git2_repo
-            .statuses(Some(&mut status_opts))
-            .unwrap_or_else(|_| panic!("Could not get statuses for {}.", self));
-        statuses
-            .iter()
-            .map(|entry| {
-                let path = entry.path().unwrap();
-                let status = entry.status();
-                let status_for_path = get_short_format_status(status);
-                format!("{} {}", status_for_path, path)
-            })
-            .collect()
+        match git2_repo.statuses(Some(&mut status_opts)) {
+            Ok(statuses) => format_git2_statuses(&git2_repo, &statuses),
+            Err(err) => self
+                .get_status_lines_from_git(
+                    git2::StatusShow::IndexAndWorkdir,
+                    true,
+                )
+                .unwrap_or_else(|| {
+                    panic!("Could not get statuses for {}: {}.", self, err)
+                }),
+        }
+    }
+
+    /// Returns "short format" status output for the given status view and
+    /// untracked-files setting.
+    pub fn get_status_lines_with(
+        &self,
+        show: git2::StatusShow,
+        include_untracked: bool,
+    ) -> Vec<String> {
+        let mut status_opts = git2::StatusOptions::new();
+        status_opts
+            .show(show)
+            .include_untracked(include_untracked)
+            .include_ignored(false);
+        let git2_repo = self.as_git2_repo();
+        match git2_repo.statuses(Some(&mut status_opts)) {
+            Ok(statuses) => format_git2_statuses(&git2_repo, &statuses),
+            Err(err) => self
+                .get_status_lines_from_git(show, include_untracked)
+                .unwrap_or_else(|| {
+                    panic!("Could not get statuses for {}: {}.", self, err)
+                }),
+        }
+    }
+
+    /// Falls back to running `git status --porcelain=v1` when libgit2 cannot
+    /// read the repository's status (e.g. sparse-index repositories).
+    fn get_status_lines_from_git(
+        &self,
+        show: git2::StatusShow,
+        include_untracked: bool,
+    ) -> Option<Vec<String>> {
+        let untracked_arg = match show {
+            git2::StatusShow::Index => "--untracked-files=no",
+            _ if include_untracked => "--untracked-files=normal",
+            _ => "--untracked-files=no",
+        };
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&self.path)
+            .args([
+                "-c",
+                "core.quotePath=false",
+                "status",
+                "--porcelain=v1",
+                untracked_arg,
+            ])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Some(parse_porcelain_status(&stdout, show))
     }
 
     /// Transforms a git2::Branch into a git2::Commit
@@ -117,6 +172,75 @@ impl fmt::Display for Repo {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{}", self.path())
     }
+}
+
+/// Formats `git2::Statuses` entries into short-format status lines, ignoring
+/// spurious working-tree deletions for `SKIP_WORKTREE` (sparse-checkout) index
+/// entries.
+fn format_git2_statuses(
+    git2_repo: &git2::Repository,
+    statuses: &git2::Statuses<'_>,
+) -> Vec<String> {
+    let index = OnceCell::new();
+    let mut lines = Vec::new();
+    for entry in statuses.iter() {
+        let path = entry.path().unwrap();
+        let mut status = entry.status();
+        if status.is_wt_deleted() {
+            let idx = index.get_or_init(|| git2_repo.index().ok());
+            if let Some(idx) = idx
+                && let Some(idx_entry) = idx.get_path(Path::new(path), 0)
+                && git2::IndexEntryExtendedFlag::from_bits_truncate(
+                    idx_entry.flags_extended,
+                )
+                .is_skip_worktree()
+            {
+                status.remove(git2::Status::WT_DELETED);
+            }
+        }
+        if status.is_empty() {
+            continue;
+        }
+        let status_for_path = get_short_format_status(status);
+        lines.push(format!("{} {}", status_for_path, path));
+    }
+    lines
+}
+
+/// Parses `git status --porcelain=v1` output into short-format status lines
+/// filtered by `show`.
+fn parse_porcelain_status(output: &str, show: git2::StatusShow) -> Vec<String> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let bytes = line.as_bytes();
+            if bytes.len() < 4 || bytes[2] != b' ' {
+                return None;
+            }
+            let x = bytes[0] as char;
+            let y = bytes[1] as char;
+            let path = &line[3..];
+            match show {
+                git2::StatusShow::IndexAndWorkdir => Some(line.to_string()),
+                git2::StatusShow::Index => {
+                    if x != ' ' && x != '?' && x != '!' {
+                        Some(format!("{}  {}", x, path))
+                    } else {
+                        None
+                    }
+                }
+                git2::StatusShow::Workdir => {
+                    if x == '?' && y == '?' {
+                        Some(line.to_string())
+                    } else if y != ' ' && y != '!' {
+                        Some(format!(" {} {}", y, path))
+                    } else {
+                        None
+                    }
+                }
+            }
+        })
+        .collect()
 }
 
 /// Translates a file's status flags to their "short format" representation.
@@ -222,5 +346,170 @@ mod tests {
         // Stashes are usually LIFO, so stash 2 is at index 0
         assert!(stashes[0].contains("stash 2"));
         assert!(stashes[1].contains("stash 1"));
+    }
+
+    fn run_git(repo_path: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(repo_path)
+            .args(args)
+            .output()
+            .expect("failed to run git");
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn setup_multi_dir_repo(env: &mut TestEnv, name: &str) -> PathBuf {
+        let repo_path = env.tempdir.path().join(name);
+        env.create_repo(name).build();
+        std::fs::create_dir_all(repo_path.join("dir1")).unwrap();
+        std::fs::create_dir_all(repo_path.join("dir2/sub")).unwrap();
+        std::fs::write(repo_path.join("root.txt"), "root\n").unwrap();
+        std::fs::write(repo_path.join("dir1/a.txt"), "a\n").unwrap();
+        std::fs::write(repo_path.join("dir1/del.txt"), "del\n").unwrap();
+        std::fs::write(repo_path.join("dir2/b.txt"), "b\n").unwrap();
+        std::fs::write(repo_path.join("dir2/sub/c.txt"), "c\n").unwrap();
+        run_git(&repo_path, &["add", "."]);
+        run_git(&repo_path, &["commit", "-m", "initial"]);
+        repo_path
+    }
+
+    #[test]
+    fn test_sparse_checkout_cone_status() {
+        let mut env = TestEnv::new();
+        let repo_path = setup_multi_dir_repo(&mut env, "repo_sparse_cone");
+        run_git(&repo_path, &["sparse-checkout", "init", "--cone"]);
+        run_git(&repo_path, &["sparse-checkout", "set", "dir1"]);
+
+        let repo = Repo::new(&repo_path);
+        assert!(
+            repo.get_status_lines_with(git2::StatusShow::IndexAndWorkdir, true)
+                .is_empty()
+        );
+        assert!(
+            repo.get_status_lines_with(git2::StatusShow::Workdir, true)
+                .is_empty()
+        );
+        assert!(
+            repo.get_status_lines_with(git2::StatusShow::Index, true)
+                .is_empty()
+        );
+
+        // Make real changes inside the checked-out cone.
+        std::fs::write(repo_path.join("dir1/a.txt"), "modified\n").unwrap();
+        std::fs::remove_file(repo_path.join("dir1/del.txt")).unwrap();
+        std::fs::write(repo_path.join("dir1/new.txt"), "untracked\n").unwrap();
+        std::fs::write(repo_path.join("dir1/staged.txt"), "staged\n").unwrap();
+        run_git(&repo_path, &["add", "dir1/staged.txt"]);
+
+        let status =
+            repo.get_status_lines_with(git2::StatusShow::IndexAndWorkdir, true);
+        assert!(status.contains(&" M dir1/a.txt".to_string()));
+        assert!(status.contains(&" D dir1/del.txt".to_string()));
+        assert!(status.contains(&"?? dir1/new.txt".to_string()));
+        assert!(status.contains(&"A  dir1/staged.txt".to_string()));
+        assert!(
+            !status.iter().any(|l| l.contains("dir2/")),
+            "sparse-excluded files should not appear: {:?}",
+            status
+        );
+
+        let staged = repo.get_status_lines_with(git2::StatusShow::Index, true);
+        assert_eq!(staged, vec!["A  dir1/staged.txt".to_string()]);
+
+        let unstaged =
+            repo.get_status_lines_with(git2::StatusShow::Workdir, false);
+        assert!(unstaged.contains(&" M dir1/a.txt".to_string()));
+        assert!(unstaged.contains(&" D dir1/del.txt".to_string()));
+        assert!(!unstaged.iter().any(|l| l.contains("dir1/new.txt")));
+        assert!(!unstaged.iter().any(|l| l.contains("dir2/")));
+    }
+
+    #[test]
+    fn test_sparse_checkout_no_cone_status() {
+        let mut env = TestEnv::new();
+        let repo_path = setup_multi_dir_repo(&mut env, "repo_sparse_no_cone");
+        run_git(&repo_path, &["sparse-checkout", "init", "--no-cone"]);
+        run_git(&repo_path, &["sparse-checkout", "set", "dir1/"]);
+
+        let repo = Repo::new(&repo_path);
+        assert!(
+            repo.get_status_lines_with(git2::StatusShow::IndexAndWorkdir, true)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn test_sparse_checkout_sparse_index_status() {
+        let mut env = TestEnv::new();
+        let repo_path = setup_multi_dir_repo(&mut env, "repo_sparse_index");
+        run_git(
+            &repo_path,
+            &["sparse-checkout", "init", "--cone", "--sparse-index"],
+        );
+        run_git(&repo_path, &["sparse-checkout", "set", "dir1"]);
+
+        let repo = Repo::new(&repo_path);
+        assert!(
+            repo.get_status_lines_with(git2::StatusShow::IndexAndWorkdir, true)
+                .is_empty()
+        );
+
+        std::fs::write(repo_path.join("dir1/a.txt"), "modified\n").unwrap();
+        std::fs::write(repo_path.join("dir1/new.txt"), "untracked\n").unwrap();
+        std::fs::write(repo_path.join("dir1/staged.txt"), "staged\n").unwrap();
+        run_git(&repo_path, &["add", "dir1/staged.txt"]);
+
+        let status =
+            repo.get_status_lines_with(git2::StatusShow::IndexAndWorkdir, true);
+        assert!(status.contains(&" M dir1/a.txt".to_string()));
+        assert!(status.contains(&"?? dir1/new.txt".to_string()));
+        assert!(status.contains(&"A  dir1/staged.txt".to_string()));
+        assert!(!status.iter().any(|l| l.contains("dir2/")));
+
+        let status_no_untracked = repo
+            .get_status_lines_with(git2::StatusShow::IndexAndWorkdir, false);
+        assert!(!status_no_untracked.iter().any(|l| l.contains("new.txt")));
+
+        let staged = repo.get_status_lines_with(git2::StatusShow::Index, true);
+        assert_eq!(staged, vec!["A  dir1/staged.txt".to_string()]);
+
+        let unstaged =
+            repo.get_status_lines_with(git2::StatusShow::Workdir, true);
+        assert!(unstaged.contains(&" M dir1/a.txt".to_string()));
+        assert!(unstaged.contains(&"?? dir1/new.txt".to_string()));
+        assert!(!unstaged.iter().any(|l| l.contains("staged.txt")));
+    }
+
+    #[test]
+    fn test_parse_porcelain_status() {
+        let output = concat!(
+            " M dir1/a.txt\n",
+            "A  dir1/staged.txt\n",
+            "AM dir1/both.txt\n",
+            "?? dir1/new.txt\n",
+        );
+
+        assert_eq!(
+            parse_porcelain_status(output, git2::StatusShow::IndexAndWorkdir),
+            vec![
+                " M dir1/a.txt",
+                "A  dir1/staged.txt",
+                "AM dir1/both.txt",
+                "?? dir1/new.txt",
+            ]
+        );
+        assert_eq!(
+            parse_porcelain_status(output, git2::StatusShow::Index),
+            vec!["A  dir1/staged.txt", "A  dir1/both.txt"]
+        );
+        assert_eq!(
+            parse_porcelain_status(output, git2::StatusShow::Workdir),
+            vec![" M dir1/a.txt", " M dir1/both.txt", "?? dir1/new.txt"]
+        );
     }
 }
