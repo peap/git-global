@@ -82,6 +82,37 @@ pub fn get_clap_app() -> Command {
                                 .help("Custom file path to write the man page to"),
                         );
                     }
+                    if *cmd == "remotes" {
+                        subcmd = subcmd
+                            .arg(
+                                Arg::new("pattern")
+                                    .help("Filter to repos with a remote URL matching PATTERN")
+                                    .conflicts_with("none")
+                                    .index(1),
+                            )
+                            .arg(
+                                Arg::new("paths-only")
+                                    .short('l')
+                                    .long("paths-only")
+                                    .action(ArgAction::SetTrue)
+                                    .conflicts_with("hosts")
+                                    .help("Only print matching repo paths"),
+                            )
+                            .arg(
+                                Arg::new("none")
+                                    .long("none")
+                                    .action(ArgAction::SetTrue)
+                                    .conflicts_with_all(["pattern", "hosts"])
+                                    .help("Show repos that have no configured remotes"),
+                            )
+                            .arg(
+                                Arg::new("hosts")
+                                    .long("hosts")
+                                    .action(ArgAction::SetTrue)
+                                    .conflicts_with_all(["none", "paths-only"])
+                                    .help("Show unique remote hosts and repo counts"),
+                            );
+                    }
                     subcmd
                 }),
         )
@@ -132,6 +163,23 @@ pub fn run_from_command_line() -> i32 {
                 .cloned()
                 .into_iter()
                 .collect(),
+            "remotes" => {
+                let mut rargs = Vec::new();
+                if sub_matches.get_flag("paths-only") {
+                    rargs.push("--paths-only".to_string());
+                }
+                if sub_matches.get_flag("none") {
+                    rargs.push("--none".to_string());
+                }
+                if sub_matches.get_flag("hosts") {
+                    rargs.push("--hosts".to_string());
+                }
+                if let Some(pat) = sub_matches.get_one::<String>("pattern") {
+                    rargs.push("--".to_string());
+                    rargs.push(pat.clone());
+                }
+                rargs
+            }
             _ => vec![],
         })
         .unwrap_or_default();

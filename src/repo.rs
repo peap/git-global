@@ -7,6 +7,67 @@ use std::process::Command;
 
 use serde::Serialize;
 
+/// Information about a git remote configured in a repository.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RemoteInfo {
+    pub name: String,
+    pub url: Option<String>,
+    pub push_url: Option<String>,
+}
+
+impl RemoteInfo {
+    /// Returns true if either the fetch URL or push URL contains `pattern`.
+    pub fn matches(&self, pattern: &str) -> bool {
+        self.url.as_deref().is_some_and(|u| u.contains(pattern))
+            || self
+                .push_url
+                .as_deref()
+                .is_some_and(|u| u.contains(pattern))
+    }
+
+    /// Formats this remote as one or two display lines.
+    ///
+    /// When `verbose` is false, prints `name\turl` on a single line unless a
+    /// distinct `pushurl` is configured, in which case both `(fetch)` and
+    /// `(push)` lines are returned. When `verbose` is true, always prints
+    /// `(fetch)` and `(push)` lines like `git remote -v`.
+    pub fn format_lines(&self, verbose: bool) -> Vec<String> {
+        let mut lines = Vec::new();
+        let has_distinct_push =
+            self.push_url.is_some() && self.push_url != self.url;
+
+        if verbose || has_distinct_push {
+            if let Some(ref url) = self.url {
+                lines.push(format!("{}\t{} (fetch)", self.name, url));
+            }
+            if let Some(ref push_url) =
+                self.push_url.as_ref().or(self.url.as_ref())
+            {
+                lines.push(format!("{}\t{} (push)", self.name, push_url));
+            }
+        } else if let Some(ref url) = self.url {
+            lines.push(format!("{}\t{}", self.name, url));
+        }
+
+        lines
+    }
+
+    /// Returns all configured URLs for this remote (fetch and, if distinct,
+    /// push).
+    pub fn urls(&self) -> Vec<&str> {
+        let mut urls = Vec::new();
+        if let Some(ref url) = self.url {
+            urls.push(url.as_str());
+        }
+        if let Some(ref push_url) = self.push_url
+            && self.push_url != self.url
+        {
+            urls.push(push_url.as_str());
+        }
+        urls
+    }
+}
+
 /// A git repository, represented by the full path to its base directory.
 #[derive(Clone, Eq, Hash, PartialEq, Serialize)]
 pub struct Repo {
@@ -165,6 +226,34 @@ impl Repo {
             })
             .unwrap();
         stash
+    }
+
+    /// Returns the configured remotes for the repo, sorted by name.
+    pub fn get_remotes(&self) -> Vec<RemoteInfo> {
+        let git2_repo = self.as_git2_repo();
+        let remote_names = match git2_repo.remotes() {
+            Ok(names) => names,
+            Err(_) => return vec![],
+        };
+        let mut remotes: Vec<RemoteInfo> = remote_names
+            .iter()
+            .flatten()
+            .flatten()
+            .filter_map(|name| {
+                let remote = git2_repo.find_remote(name).ok()?;
+                Some(RemoteInfo {
+                    name: name.to_string(),
+                    url: remote.url().ok().map(|s| s.to_string()),
+                    push_url: remote
+                        .pushurl()
+                        .ok()
+                        .flatten()
+                        .map(|s| s.to_string()),
+                })
+            })
+            .collect();
+        remotes.sort_by(|a, b| a.name.cmp(&b.name));
+        remotes
     }
 }
 
@@ -510,6 +599,53 @@ mod tests {
         assert_eq!(
             parse_porcelain_status(output, git2::StatusShow::Workdir),
             vec![" M dir1/a.txt", " M dir1/both.txt", "?? dir1/new.txt"]
+        );
+    }
+
+    #[test]
+    fn test_get_remotes() {
+        let mut env = TestEnv::new();
+        let repo_path = env.tempdir.path().join("repo_remotes");
+        let repo = Repo::new(repo_path);
+
+        env.create_repo("repo_remotes")
+            .add_remote("upstream", "https://github.com/org/proj.git")
+            .add_remote("origin", "git@old-server.lan:peap/proj.git")
+            .set_remote_pushurl("origin", "git@new-server.lan:peap/proj.git")
+            .build();
+
+        let remotes = repo.get_remotes();
+        assert_eq!(remotes.len(), 2);
+        // Sorted by name: origin before upstream
+        assert_eq!(remotes[0].name, "origin");
+        assert_eq!(
+            remotes[0].url.as_deref(),
+            Some("git@old-server.lan:peap/proj.git")
+        );
+        assert_eq!(
+            remotes[0].push_url.as_deref(),
+            Some("git@new-server.lan:peap/proj.git")
+        );
+        assert_eq!(
+            remotes[0].format_lines(false),
+            vec![
+                "origin\tgit@old-server.lan:peap/proj.git (fetch)",
+                "origin\tgit@new-server.lan:peap/proj.git (push)",
+            ]
+        );
+
+        assert_eq!(remotes[1].name, "upstream");
+        assert_eq!(remotes[1].push_url, None);
+        assert_eq!(
+            remotes[1].format_lines(false),
+            vec!["upstream\thttps://github.com/org/proj.git"]
+        );
+        assert_eq!(
+            remotes[1].format_lines(true),
+            vec![
+                "upstream\thttps://github.com/org/proj.git (fetch)",
+                "upstream\thttps://github.com/org/proj.git (push)",
+            ]
         );
     }
 }
