@@ -237,3 +237,101 @@ fn test_auto_install_manpage_upgrades() {
     assert!(updated.contains(clap::crate_version!()));
     assert!(updated.contains(".TH git-global 1"));
 }
+
+#[test]
+fn test_remotes_default_and_pattern() {
+    let mut env = TestEnv::new();
+    env.create_repo("repo-old")
+        .add_remote("origin", "git@old-server.lan:peap/repo-old.git")
+        .add_remote("upstream", "https://github.com/other/repo-old.git")
+        .build()
+        .create_repo("repo-github")
+        .add_remote("origin", "https://github.com/peap/repo-github.git")
+        .build()
+        .create_repo("repo-local-only")
+        .build();
+
+    let repo_old = env.tempdir.path().join("repo-old");
+    let repo_github = env.tempdir.path().join("repo-github");
+    let repo_local = env.tempdir.path().join("repo-local-only");
+
+    // Default: shows repos with remotes, omits repos with no remotes
+    let opts = subcommands::remotes::RemotesOptions::default();
+    let report = subcommands::remotes::execute(env.config(), opts).unwrap();
+    let output = report_to_string(&report);
+    assert!(output.contains(repo_old.to_str().unwrap()));
+    assert!(output.contains("origin\tgit@old-server.lan:peap/repo-old.git"));
+    assert!(output.contains("upstream\thttps://github.com/other/repo-old.git"));
+    assert!(output.contains(repo_github.to_str().unwrap()));
+    assert!(!output.contains(repo_local.to_str().unwrap()));
+
+    // Pattern filter: matches repo-old, shows ALL its remotes (including upstream)
+    let opts = subcommands::remotes::RemotesOptions {
+        pattern: Some("old-server.lan".to_string()),
+        ..Default::default()
+    };
+    let report = subcommands::remotes::execute(env.config(), opts).unwrap();
+    let output = report_to_string(&report);
+    assert!(output.contains(repo_old.to_str().unwrap()));
+    assert!(output.contains("origin\tgit@old-server.lan:peap/repo-old.git"));
+    assert!(output.contains("upstream\thttps://github.com/other/repo-old.git"));
+    assert!(!output.contains(repo_github.to_str().unwrap()));
+    assert!(!output.contains(repo_local.to_str().unwrap()));
+
+    // Paths-only with pattern: prints only the matching repo path
+    let opts = subcommands::remotes::RemotesOptions {
+        pattern: Some("old-server.lan".to_string()),
+        paths_only: true,
+        ..Default::default()
+    };
+    let report = subcommands::remotes::execute(env.config(), opts).unwrap();
+    let output = report_to_string(&report);
+    assert_eq!(output.trim(), repo_old.to_str().unwrap());
+}
+
+#[test]
+fn test_remotes_none_and_hosts() {
+    let mut env = TestEnv::new();
+    env.create_repo("repo-a")
+        .add_remote("origin", "git@old-server.lan:peap/a.git")
+        .add_remote("mirror", "ssh://git@old-server.lan:2222/peap/a.git")
+        .add_remote("github", "https://github.com/peap/a.git")
+        .build()
+        .create_repo("repo-b")
+        .add_remote("origin", "https://github.com/peap/b.git")
+        .build()
+        .create_repo("repo-c")
+        .build();
+
+    let repo_a = env.tempdir.path().join("repo-a");
+    let repo_c = env.tempdir.path().join("repo-c");
+
+    // --none: shows only repo-c
+    let opts = subcommands::remotes::RemotesOptions {
+        none: true,
+        ..Default::default()
+    };
+    let report = subcommands::remotes::execute(env.config(), opts).unwrap();
+    let output = report_to_string(&report);
+    assert_eq!(output.trim(), repo_c.to_str().unwrap());
+    assert!(!output.contains(repo_a.to_str().unwrap()));
+
+    // --hosts: github.com has 2 repos, old-server.lan has 1 repo (deduped)
+    let opts = subcommands::remotes::RemotesOptions {
+        hosts: true,
+        ..Default::default()
+    };
+    let report = subcommands::remotes::execute(env.config(), opts).unwrap();
+    let output = report_to_string(&report);
+    assert_eq!(output, "github.com (2 repos)\nold-server.lan (1 repo)\n");
+
+    // --hosts with pattern: only matching host
+    let opts = subcommands::remotes::RemotesOptions {
+        pattern: Some("old-server".to_string()),
+        hosts: true,
+        ..Default::default()
+    };
+    let report = subcommands::remotes::execute(env.config(), opts).unwrap();
+    let output = report_to_string(&report);
+    assert_eq!(output, "old-server.lan (1 repo)\n");
+}

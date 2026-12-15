@@ -5,6 +5,7 @@ pub mod ignored;
 pub mod info;
 pub mod install_manpage;
 pub mod list;
+pub mod remotes;
 pub mod scan;
 pub mod staged;
 pub mod stashed;
@@ -32,6 +33,10 @@ pub fn run(
     match command {
         "info" => info::execute(config),
         "list" => list::execute(config),
+        "remotes" => {
+            let opts = remotes::RemotesOptions::from_args(&args);
+            remotes::execute(config, opts)
+        }
         "scan" => {
             let paths = args.into_iter().map(PathBuf::from).collect();
             scan::execute(config, paths)
@@ -75,6 +80,7 @@ pub fn get_subcommands() -> Vec<(&'static str, &'static str)> {
             "Attempts to install git-global's man page",
         ),
         ("list", "Lists all known repos"),
+        ("remotes", "Shows remotes for known repos"),
         ("scan", "Updates cache of known repos"),
         (
             "staged",

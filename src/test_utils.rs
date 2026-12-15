@@ -125,6 +125,18 @@ impl<'a> RepoBuilder<'a> {
         self
     }
 
+    pub fn add_remote(self, name: &str, url: &str) -> Self {
+        let repo = git2::Repository::open(&self.repo_path).unwrap();
+        repo.remote(name, url).unwrap();
+        self
+    }
+
+    pub fn set_remote_pushurl(self, name: &str, push_url: &str) -> Self {
+        let repo = git2::Repository::open(&self.repo_path).unwrap();
+        repo.remote_set_pushurl(name, Some(push_url)).unwrap();
+        self
+    }
+
     pub fn build(self) -> &'a mut TestEnv {
         self.env
     }

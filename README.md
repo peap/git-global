@@ -22,6 +22,9 @@ Use `git global <subcommand>` to:
 * `git global install-manpage`: install git-global's manpage to
   `~/.local/share/man/man1/` (or a custom path with `--dest`)
 * `git global list`: show list of all known repos
+* `git global remotes [PATTERN]`: show remotes for known repos, optionally
+  filtering to repos with a remote URL matching `PATTERN` (supports `-l` /
+  `--paths-only`, `--none`, and `--hosts`)
 * `git global scan [PATH...]`: update the cache of known repos by searching
   your filesystem. Optionally pass additional directories to scan beyond the
   configured base directory.
@@ -114,7 +117,6 @@ The following are some ideas about future subcommands and features:
 * `git global branched`: show all repos not on `master` (TODO: or a different
   default branch in .gitconfig)
 * `git global duplicates`: show repos that are checked out to multiple places
-* `git global remotes`: show all remotes (TODO: why? maybe filter by hostname?)
 
 * `git global add <path>`: add a git repo to the cache that would not be found in a scan
 * `git global monitor`: launch a daemon to watch git dirs with inotify
@@ -129,6 +131,10 @@ The following are some ideas about future subcommands and features:
 
 ## Release Notes
 
+* 0.9.0 (2026-12-15)
+  * Add the `remotes` subcommand to list configured remotes across all known
+    repos, with optional URL pattern filtering, `-l`/`--paths-only`, `--none`,
+    and `--hosts` summary mode.
 * 0.8.0 (2026-10-19)
   * Implement the `install-manpage` subcommand, and make manpage installation
     mostly automatic ([#5](https://github.com/peap/git-global/pull/5)).
