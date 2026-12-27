@@ -80,7 +80,10 @@ pub fn get_subcommands() -> Vec<(&'static str, &'static str)> {
             "Attempts to install git-global's man page",
         ),
         ("list", "Lists all known repos"),
-        ("remotes", "Shows remotes for known repos"),
+        (
+            "remotes",
+            "Shows remotes and upstream tracking info for known repos",
+        ),
         ("scan", "Updates cache of known repos"),
         (
             "staged",

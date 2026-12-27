@@ -376,3 +376,39 @@ fn test_remotes_none_and_hosts() {
     let output = report_to_string(&report);
     assert_eq!(output, "old-server.lan (1 repo)\n");
 }
+
+#[test]
+fn test_remotes_head_and_default_branch() {
+    let mut env = TestEnv::new();
+    env.create_repo("repo-tracked")
+        .commit("file.txt", "hello")
+        .add_remote("origin", "https://github.com/peap/tracked.git")
+        .set_remote_head("origin", "main")
+        .set_branch_upstream("master", "origin", "main")
+        .build()
+        .create_repo("repo-untracked-branch")
+        .commit("file.txt", "hello")
+        .add_remote("origin", "https://github.com/peap/untracked.git")
+        .build()
+        .create_repo("repo-detached")
+        .commit("file.txt", "hello")
+        .add_remote("origin", "https://github.com/peap/detached.git")
+        .set_remote_head("origin", "master")
+        .detach_head()
+        .build();
+
+    let opts = subcommands::remotes::RemotesOptions::default();
+    let report = subcommands::remotes::execute(env.config(), opts).unwrap();
+    let output = report_to_string(&report);
+
+    assert!(output.contains("HEAD\tmaster -> origin/main"));
+    assert!(output.contains(
+        "origin\thttps://github.com/peap/tracked.git [HEAD: main]"
+    ));
+    assert!(output.contains("HEAD\tmaster (no upstream)"));
+    assert!(output.contains("origin\thttps://github.com/peap/untracked.git\n"));
+    assert!(output.contains("HEAD\t(detached at "));
+    assert!(output.contains(
+        "origin\thttps://github.com/peap/detached.git [HEAD: master]"
+    ));
+}

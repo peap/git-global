@@ -125,12 +125,13 @@ pub fn execute(mut config: Config, opts: RemotesOptions) -> Result<Report> {
     let repos = config.get_repos();
     let mut report = Report::new(&repos);
 
-    let results =
-        run_parallel(repos, default_parallelism(), |repo| repo.get_remotes());
+    let results = run_parallel(repos, default_parallelism(), |repo| {
+        repo.get_remotes_and_head()
+    });
 
     if opts.hosts {
         let mut host_counts: HashMap<String, usize> = HashMap::new();
-        for (_path, remotes) in results {
+        for (_path, (_head, remotes)) in results {
             let mut repo_hosts: HashSet<String> = HashSet::new();
             for remote in remotes {
                 for url in remote.urls() {
@@ -160,7 +161,7 @@ pub fn execute(mut config: Config, opts: RemotesOptions) -> Result<Report> {
     }
 
     if opts.none {
-        for (path, remotes) in results {
+        for (path, (_head, remotes)) in results {
             if remotes.is_empty() {
                 let repo = Repo::new(path);
                 report.add_repo_message(&repo, String::new());
@@ -173,7 +174,7 @@ pub fn execute(mut config: Config, opts: RemotesOptions) -> Result<Report> {
         report.pad_repo_output();
     }
 
-    for (path, remotes) in results {
+    for (path, (head_info, remotes)) in results {
         let matches = match opts.pattern {
             Some(ref pat) => remotes.iter().any(|r| r.matches(pat)),
             None => !remotes.is_empty(),
@@ -186,6 +187,9 @@ pub fn execute(mut config: Config, opts: RemotesOptions) -> Result<Report> {
         if opts.paths_only {
             report.add_repo_message(&repo, String::new());
         } else {
+            if let Some(head) = head_info {
+                report.add_repo_message(&repo, head.format_line());
+            }
             for remote in remotes {
                 for line in remote.format_lines(verbose) {
                     report.add_repo_message(&repo, line);

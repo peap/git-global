@@ -13,6 +13,46 @@ pub struct RemoteInfo {
     pub name: String,
     pub url: Option<String>,
     pub push_url: Option<String>,
+    /// The remote's default branch from `refs/remotes/<name>/HEAD`, if set.
+    pub default_branch: Option<String>,
+}
+
+/// Information about a repository's currently checked out `HEAD` and its
+/// upstream tracking branch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HeadInfo {
+    /// Checked out on a local branch, optionally tracking an upstream branch
+    /// (e.g. `origin/main`).
+    Branch {
+        name: String,
+        upstream: Option<String>,
+    },
+    /// Detached `HEAD`, optionally with a short commit hash.
+    Detached {
+        short_oid: Option<String>,
+    },
+}
+
+impl HeadInfo {
+    /// Formats `HEAD` information as a single display line.
+    pub fn format_line(&self) -> String {
+        match self {
+            HeadInfo::Branch {
+                name,
+                upstream: Some(upstream),
+            } => format!("HEAD\t{} -> {}", name, upstream),
+            HeadInfo::Branch {
+                name,
+                upstream: None,
+            } => format!("HEAD\t{} (no upstream)", name),
+            HeadInfo::Detached {
+                short_oid: Some(oid),
+            } => format!("HEAD\t(detached at {})", oid),
+            HeadInfo::Detached {
+                short_oid: None,
+            } => "HEAD\t(detached)".to_string(),
+        }
+    }
 }
 
 impl RemoteInfo {
@@ -30,23 +70,41 @@ impl RemoteInfo {
     /// When `verbose` is false, prints `name\turl` on a single line unless a
     /// distinct `pushurl` is configured, in which case both `(fetch)` and
     /// `(push)` lines are returned. When `verbose` is true, always prints
-    /// `(fetch)` and `(push)` lines like `git remote -v`.
+    /// `(fetch)` and `(push)` lines like `git remote -v`. If the remote has a
+    /// default branch (`refs/remotes/<name>/HEAD`), `[HEAD: <branch>]` is
+    /// appended to the fetch (or single) line.
     pub fn format_lines(&self, verbose: bool) -> Vec<String> {
         let mut lines = Vec::new();
         let has_distinct_push =
             self.push_url.is_some() && self.push_url != self.url;
+        let head_suffix = self
+            .default_branch
+            .as_deref()
+            .map(|b| format!(" [HEAD: {}]", b))
+            .unwrap_or_default();
 
         if verbose || has_distinct_push {
             if let Some(ref url) = self.url {
-                lines.push(format!("{}\t{} (fetch)", self.name, url));
+                lines.push(format!(
+                    "{}\t{} (fetch){}",
+                    self.name, url, head_suffix
+                ));
             }
             if let Some(ref push_url) =
                 self.push_url.as_ref().or(self.url.as_ref())
             {
-                lines.push(format!("{}\t{} (push)", self.name, push_url));
+                let suffix = if self.url.is_none() {
+                    head_suffix.as_str()
+                } else {
+                    ""
+                };
+                lines.push(format!(
+                    "{}\t{} (push){}",
+                    self.name, push_url, suffix
+                ));
             }
         } else if let Some(ref url) = self.url {
-            lines.push(format!("{}\t{}", self.name, url));
+            lines.push(format!("{}\t{}{}", self.name, url, head_suffix));
         }
 
         lines
@@ -231,29 +289,123 @@ impl Repo {
     /// Returns the configured remotes for the repo, sorted by name.
     pub fn get_remotes(&self) -> Vec<RemoteInfo> {
         let git2_repo = self.as_git2_repo();
-        let remote_names = match git2_repo.remotes() {
-            Ok(names) => names,
-            Err(_) => return vec![],
-        };
-        let mut remotes: Vec<RemoteInfo> = remote_names
-            .iter()
-            .flatten()
-            .flatten()
-            .filter_map(|name| {
-                let remote = git2_repo.find_remote(name).ok()?;
-                Some(RemoteInfo {
-                    name: name.to_string(),
-                    url: remote.url().ok().map(|s| s.to_string()),
-                    push_url: remote
-                        .pushurl()
-                        .ok()
-                        .flatten()
-                        .map(|s| s.to_string()),
-                })
+        get_remotes_from_git2(&git2_repo)
+    }
+
+    /// Returns information about the currently checked out `HEAD` and its
+    /// upstream tracking branch.
+    pub fn get_head_info(&self) -> Option<HeadInfo> {
+        let git2_repo = self.as_git2_repo();
+        get_head_info_from_git2(&git2_repo)
+    }
+
+    /// Returns both `HEAD` information and the configured remotes (sorted by
+    /// name), opening the underlying repository only once.
+    pub fn get_remotes_and_head(&self) -> (Option<HeadInfo>, Vec<RemoteInfo>) {
+        let git2_repo = self.as_git2_repo();
+        (
+            get_head_info_from_git2(&git2_repo),
+            get_remotes_from_git2(&git2_repo),
+        )
+    }
+}
+
+fn get_remotes_from_git2(git2_repo: &git2::Repository) -> Vec<RemoteInfo> {
+    let remote_names = match git2_repo.remotes() {
+        Ok(names) => names,
+        Err(_) => return vec![],
+    };
+    let mut remotes: Vec<RemoteInfo> = remote_names
+        .iter()
+        .flatten()
+        .flatten()
+        .filter_map(|name| {
+            let remote = git2_repo.find_remote(name).ok()?;
+            Some(RemoteInfo {
+                name: name.to_string(),
+                url: remote.url().ok().map(|s| s.to_string()),
+                push_url: remote
+                    .pushurl()
+                    .ok()
+                    .flatten()
+                    .map(|s| s.to_string()),
+                default_branch: get_remote_default_branch(git2_repo, name),
             })
-            .collect();
-        remotes.sort_by(|a, b| a.name.cmp(&b.name));
-        remotes
+        })
+        .collect();
+    remotes.sort_by(|a, b| a.name.cmp(&b.name));
+    remotes
+}
+
+fn get_remote_default_branch(
+    git2_repo: &git2::Repository,
+    remote_name: &str,
+) -> Option<String> {
+    let head_ref_name = format!("refs/remotes/{}/HEAD", remote_name);
+    let reference = git2_repo.find_reference(&head_ref_name).ok()?;
+    let target = reference.symbolic_target().ok()??;
+    let prefix = format!("refs/remotes/{}/", remote_name);
+    target.strip_prefix(&prefix).map(|s| s.to_string())
+}
+
+fn resolve_configured_upstream(
+    git2_repo: &git2::Repository,
+    branch_refname: &str,
+) -> Option<String> {
+    let buf = git2_repo.branch_upstream_name(branch_refname).ok()?;
+    let upstream_ref = buf.as_str().ok()?;
+    Some(
+        upstream_ref
+            .strip_prefix("refs/remotes/")
+            .or_else(|| upstream_ref.strip_prefix("refs/heads/"))
+            .unwrap_or(upstream_ref)
+            .to_string(),
+    )
+}
+
+fn get_head_info_from_git2(git2_repo: &git2::Repository) -> Option<HeadInfo> {
+    match git2_repo.head() {
+        Ok(head) => {
+            if head.is_branch() {
+                let name = head.shorthand().ok()?.to_string();
+                let refname = head.name().ok().map(|s| s.to_string());
+                let branch = git2::Branch::wrap(head);
+                let upstream = branch
+                    .upstream()
+                    .ok()
+                    .and_then(|u| u.name().ok().flatten().map(str::to_string))
+                    .or_else(|| {
+                        refname.as_deref().and_then(|r| {
+                            resolve_configured_upstream(git2_repo, r)
+                        })
+                    });
+                Some(HeadInfo::Branch {
+                    name,
+                    upstream,
+                })
+            } else {
+                let short_oid = head.peel_to_commit().ok().and_then(|c| {
+                    c.as_object()
+                        .short_id()
+                        .ok()
+                        .and_then(|b| b.as_str().ok().map(str::to_string))
+                });
+                Some(HeadInfo::Detached {
+                    short_oid,
+                })
+            }
+        }
+        Err(err) if err.code() == git2::ErrorCode::UnbornBranch => {
+            let reference = git2_repo.find_reference("HEAD").ok()?;
+            let target = reference.symbolic_target().ok()??;
+            let name = target.strip_prefix("refs/heads/")?.to_string();
+            let upstream = resolve_configured_upstream(git2_repo, target);
+            Some(HeadInfo::Branch {
+                name,
+                upstream,
+            })
+        }
+        Err(_) => None,
     }
 }
 
@@ -636,6 +788,7 @@ mod tests {
 
         assert_eq!(remotes[1].name, "upstream");
         assert_eq!(remotes[1].push_url, None);
+        assert_eq!(remotes[1].default_branch, None);
         assert_eq!(
             remotes[1].format_lines(false),
             vec!["upstream\thttps://github.com/org/proj.git"]
@@ -646,6 +799,77 @@ mod tests {
                 "upstream\thttps://github.com/org/proj.git (fetch)",
                 "upstream\thttps://github.com/org/proj.git (push)",
             ]
+        );
+    }
+
+    #[test]
+    fn test_get_remotes_default_branch_and_head_info() {
+        let mut env = TestEnv::new();
+        let repo_path = env.tempdir.path().join("repo_tracking");
+        let repo = Repo::new(&repo_path);
+
+        env.create_repo("repo_tracking")
+            .commit("file.txt", "content")
+            .add_remote("origin", "https://github.com/peap/proj.git")
+            .set_remote_head("origin", "main")
+            .set_branch_upstream("master", "origin", "main")
+            .build();
+
+        let (head, remotes) = repo.get_remotes_and_head();
+        assert_eq!(
+            head,
+            Some(HeadInfo::Branch {
+                name: "master".to_string(),
+                upstream: Some("origin/main".to_string()),
+            })
+        );
+        assert_eq!(
+            head.unwrap().format_line(),
+            "HEAD\tmaster -> origin/main"
+        );
+        assert_eq!(remotes[0].default_branch.as_deref(), Some("main"));
+        assert_eq!(
+            remotes[0].format_lines(false),
+            vec!["origin\thttps://github.com/peap/proj.git [HEAD: main]"]
+        );
+        assert_eq!(
+            remotes[0].format_lines(true),
+            vec![
+                "origin\thttps://github.com/peap/proj.git (fetch) [HEAD: main]",
+                "origin\thttps://github.com/peap/proj.git (push)",
+            ]
+        );
+
+        // Detached HEAD
+        let detached_path = env.tempdir.path().join("repo_detached");
+        let detached_repo = Repo::new(&detached_path);
+        env.create_repo("repo_detached")
+            .commit("file.txt", "content")
+            .detach_head()
+            .build();
+        let detached_head = detached_repo.get_head_info().unwrap();
+        assert!(matches!(
+            detached_head,
+            HeadInfo::Detached {
+                short_oid: Some(_)
+            }
+        ));
+        assert!(detached_head.format_line().starts_with("HEAD\t(detached at "));
+
+        // Unborn branch with no upstream
+        let unborn_path = env.tempdir.path().join("repo_unborn");
+        let unborn_repo = Repo::new(&unborn_path);
+        env.create_repo("repo_unborn").build();
+        assert_eq!(
+            unborn_repo.get_head_info(),
+            Some(HeadInfo::Branch {
+                name: "master".to_string(),
+                upstream: None,
+            })
+        );
+        assert_eq!(
+            unborn_repo.get_head_info().unwrap().format_line(),
+            "HEAD\tmaster (no upstream)"
         );
     }
 }

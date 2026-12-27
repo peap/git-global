@@ -22,9 +22,11 @@ Use `git global <subcommand>` to:
 * `git global install-manpage`: install git-global's manpage to
   `~/.local/share/man/man1/` (or a custom path with `--dest`)
 * `git global list`: show list of all known repos
-* `git global remotes [PATTERN]`: show remotes for known repos, optionally
-  filtering to repos with a remote URL matching `PATTERN` (supports `-l` /
-  `--paths-only`, `--none`, and `--hosts`)
+* `git global remotes [PATTERN]`: show remotes, the currently checked out
+  branch and its upstream tracking branch, and each remote's default branch
+  (`refs/remotes/<remote>/HEAD`) for known repos, optionally filtering to repos
+  with a remote URL matching `PATTERN` (supports `-l` / `--paths-only`,
+  `--none`, and `--hosts`)
 * `git global scan [PATH...]`: update the cache of known repos by searching
   your filesystem. Optionally pass additional directories to scan beyond the
   configured base directory.
@@ -131,6 +133,10 @@ The following are some ideas about future subcommands and features:
 
 ## Release Notes
 
+* 0.9.2 (2026-12-26)
+  * Extend `remotes` to show each repo's currently checked out branch and its
+    upstream tracking branch (`HEAD`), as well as each remote's default branch
+    (`[HEAD: <branch>]` from `refs/remotes/<remote>/HEAD`) when configured.
 * 0.9.1 (2026-12-15)
   * Fix `status`, `staged`, and `unstaged` output for sparse-checkout
     repositories by ignoring spurious working-tree deletions on

@@ -137,6 +137,45 @@ impl<'a> RepoBuilder<'a> {
         self
     }
 
+    pub fn set_remote_head(self, remote: &str, branch: &str) -> Self {
+        let repo = git2::Repository::open(&self.repo_path).unwrap();
+        repo.reference_symbolic(
+            &format!("refs/remotes/{}/HEAD", remote),
+            &format!("refs/remotes/{}/{}", remote, branch),
+            true,
+            "set remote HEAD",
+        )
+        .unwrap();
+        self
+    }
+
+    pub fn set_branch_upstream(
+        self,
+        branch: &str,
+        remote: &str,
+        remote_branch: &str,
+    ) -> Self {
+        let repo = git2::Repository::open(&self.repo_path).unwrap();
+        let mut config = repo.config().unwrap();
+        config
+            .set_str(&format!("branch.{}.remote", branch), remote)
+            .unwrap();
+        config
+            .set_str(
+                &format!("branch.{}.merge", branch),
+                &format!("refs/heads/{}", remote_branch),
+            )
+            .unwrap();
+        self
+    }
+
+    pub fn detach_head(self) -> Self {
+        let repo = git2::Repository::open(&self.repo_path).unwrap();
+        let oid = repo.head().unwrap().peel_to_commit().unwrap().id();
+        repo.set_head_detached(oid).unwrap();
+        self
+    }
+
     pub fn build(self) -> &'a mut TestEnv {
         self.env
     }

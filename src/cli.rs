@@ -84,6 +84,9 @@ pub fn get_clap_app() -> Command {
                     }
                     if *cmd == "remotes" {
                         subcmd = subcmd
+                            .long_about(
+                                "Shows configured remotes, the currently checked out branch and its upstream tracking branch (HEAD), and each remote's default branch ([HEAD: <branch>]) when set.",
+                            )
                             .arg(
                                 Arg::new("pattern")
                                     .help("Filter to repos with a remote URL matching PATTERN")
