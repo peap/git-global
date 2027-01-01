@@ -26,7 +26,7 @@ impl TestEnv {
         let repo_path = self.tempdir.path().join(name);
         create_dir_all(&repo_path).unwrap();
         let mut opts = git2::RepositoryInitOptions::new();
-        opts.initial_head("master");
+        opts.initial_head("master").unwrap();
         let repo = git2::Repository::init_opts(&repo_path, &opts).unwrap();
         let mut config = repo.config().unwrap();
         config.set_str("user.name", "Test User").unwrap();

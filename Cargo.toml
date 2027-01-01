@@ -27,7 +27,7 @@ doc = false
 [dependencies]
 clap_mangen = "0.3"
 directories = "6"
-git2 = "0.21"
+git2 = "0.22"
 num_cpus = "1"
 serde_json = "1"
 tempfile = "3"

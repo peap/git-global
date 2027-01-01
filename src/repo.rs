@@ -318,7 +318,6 @@ fn get_remotes_from_git2(git2_repo: &git2::Repository) -> Vec<RemoteInfo> {
     let mut remotes: Vec<RemoteInfo> = remote_names
         .iter()
         .flatten()
-        .flatten()
         .filter_map(|name| {
             let remote = git2_repo.find_remote(name).ok()?;
             Some(RemoteInfo {
@@ -373,7 +372,7 @@ fn get_head_info_from_git2(git2_repo: &git2::Repository) -> Option<HeadInfo> {
                 let upstream = branch
                     .upstream()
                     .ok()
-                    .and_then(|u| u.name().ok().flatten().map(str::to_string))
+                    .and_then(|u| u.name().ok().map(str::to_string))
                     .or_else(|| {
                         refname.as_deref().and_then(|r| {
                             resolve_configured_upstream(git2_repo, r)
